@@ -347,6 +347,27 @@ The read-only subset is: `imap_list_accounts`, `imap_connect`, `imap_disconnect`
 `imap_get_unread_count`, `imap_check_spam`, `imap_domain_stats`,
 `imap_list_spam_domains`.
 
+### Restricting local file access (`IMAP_ATTACHMENT_DIR`)
+
+Tool allowlists limit *which* tools exist, not *what files* they touch. Two
+tools take a local path from the caller: the attachment `path` on
+`imap_send_email`, `imap_save_draft` and `imap_reply_to_email`, and `savePath`
+on `imap_download_attachment` (which is in the read-only set). By default those
+paths are unrestricted, so an assistant that is tricked by a malicious email
+could attach any file the server's user can read (for example
+`~/.imap-mcp/.key`) or write an attachment anywhere it can write.
+
+Set `IMAP_ATTACHMENT_DIR` to confine both:
+
+| Variable | Effect |
+| --- | --- |
+| `IMAP_ATTACHMENT_DIR` | When set, an attachment `path` must resolve (symlinks followed) to a file inside this directory or the `imap_upload_file` directory (`$IMAP_DOWNLOAD_DIR/uploads`), and a download `savePath` must be inside `IMAP_DOWNLOAD_DIR`. Anything else is refused before any mail is composed or file written. Base64 `content` attachments and `imap_upload_file` are unaffected. Unset keeps the previous, unrestricted behavior. |
+| `IMAP_DOWNLOAD_DIR` | Where downloads are saved (default `~/Downloads/imap-attachments`); uploads go to its `uploads/` subfolder. |
+
+```json
+"env": { "IMAP_ATTACHMENT_DIR": "/Users/me/imap-outbox" }
+```
+
 ## Usage
 
 Once configured, the IMAP MCP server provides the following tools in Claude:
@@ -565,7 +586,8 @@ sending, drafts, replies, and forwards.
   - filename: Attachment filename or contentId (as listed by imap_get_email; NFC/NFD
       spellings of accented characters are treated as equal, and a contentId may
       be passed with or without angle brackets)
-  - savePath: Optional file path to save the attachment to
+  - savePath: Optional file path to save the attachment to (must be inside
+      IMAP_DOWNLOAD_DIR when IMAP_ATTACHMENT_DIR is set)
   - extractText: For PDFs, extract and return text content inline (default: true)
   ```
 

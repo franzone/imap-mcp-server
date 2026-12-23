@@ -15,6 +15,7 @@ import { randomBytes } from 'crypto';
 import { constants as fsConstants } from 'fs';
 import { access, stat } from 'fs/promises';
 import { detectMimeType } from 'nodemailer/lib/mime-funcs/index.js';
+import { attachmentDirFromEnv, confinePath } from '../utils/path-confinement.js';
 
 // Reusable, backward-compatible account selector. accountId stays accepted as
 // before; accountName and the single-account default are additive conveniences.
@@ -143,9 +144,18 @@ export async function normalizeAttachments(atts?: AttachmentInput[]): Promise<No
       continue;
     }
 
-    const filePath = att.path?.trim();
+    let filePath = att.path?.trim();
     if (!filePath) {
       throw new Error(`Invalid attachment at index ${index}: path must be non-empty`);
+    }
+
+    const attachmentDir = attachmentDirFromEnv();
+    if (attachmentDir) {
+      try {
+        filePath = await confinePath(filePath, [attachmentDir, UPLOAD_DIR], 'Attachment path');
+      } catch (err) {
+        throw new Error(`Invalid attachment at index ${index}: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
 
     let fileStat;
@@ -192,7 +202,7 @@ const resolveBcc = (
 const attachmentSchema = z.object({
   filename: z.string().describe('Attachment filename'),
   content: z.string().optional().describe('Base64 encoded content. Provide exactly one of content or path.'),
-  path: z.string().optional().describe('Readable local file path to attach. Provide exactly one of path or content; paths returned by imap_upload_file are accepted.'),
+  path: z.string().optional().describe('Readable local file path to attach. Provide exactly one of path or content; paths returned by imap_upload_file are accepted. When the server sets IMAP_ATTACHMENT_DIR, only files inside that directory or the imap_upload_file directory are allowed.'),
   contentType: z.string().optional().describe('MIME type. When omitted it is detected from the filename extension (e.g. .pdf → application/pdf); unknown extensions fall back to application/octet-stream.'),
   contentDisposition: z.enum(['attachment', 'inline']).optional().describe(
     'How the attachment is presented. Use "inline" for images referenced from the HTML body via cid: (e.g. a signature/footer banner); omit or use "attachment" for regular downloadable files.'
@@ -248,6 +258,14 @@ const sentSaveSuffix = (outcome: SentSaveOutcome) => {
 const DOWNLOAD_DIR = process.env.IMAP_DOWNLOAD_DIR || join(homedir(), 'Downloads', 'imap-attachments');
 const MAX_UPLOAD_SIZE = parseInt(process.env.IMAP_MAX_UPLOAD_SIZE ?? '', 10) || 25 * 1024 * 1024;
 const UPLOAD_TTL_MS = parseInt(process.env.IMAP_UPLOAD_TTL_MS ?? '', 10) || 24 * 60 * 60 * 1000;
+const UPLOAD_DIR = join(DOWNLOAD_DIR, 'uploads');
+
+// With IMAP_ATTACHMENT_DIR set, an explicit savePath must stay inside the
+// download directory; without it, savePath stays caller-chosen as before.
+async function resolveSavePath(savePath: string | undefined): Promise<string | undefined> {
+  if (!savePath || !attachmentDirFromEnv()) return savePath;
+  return confinePath(savePath, [DOWNLOAD_DIR], 'savePath');
+}
 
 export function emailTools(
   server: McpServer,
@@ -436,7 +454,7 @@ export function emailTools(
     const fs = await import('fs');
     const path = await import('path');
 
-    const uploadDir = path.join(DOWNLOAD_DIR, 'uploads');
+    const uploadDir = UPLOAD_DIR;
     fs.mkdirSync(uploadDir, { recursive: true });
 
     // TTL cleanup: remove stale uploads on each call
@@ -492,11 +510,12 @@ export function emailTools(
       folder: z.string().default('INBOX').describe('Folder name'),
       uid: z.coerce.number().describe('Email UID'),
       filename: z.string().describe('Attachment filename or contentId as listed by imap_get_email. Matched exactly first, then Unicode-normalized (NFC/NFD spellings of umlauts and accents are treated as equal); a contentId may be given with or without its angle brackets'),
-      savePath: z.string().optional().describe('Optional file path to save the attachment to. If not provided, files are saved to the shared downloads directory.'),
+      savePath: z.string().optional().describe('Optional file path to save the attachment to. If not provided, files are saved to the shared downloads directory. When the server sets IMAP_ATTACHMENT_DIR, savePath must be inside the downloads directory.'),
       extractText: z.boolean().default(true).describe('For PDFs, extract and return text content inline'),
     }
-  }, async ({ accountId: rawAccountId, accountName, folder, uid, filename, savePath, extractText }) => {
+  }, async ({ accountId: rawAccountId, accountName, folder, uid, filename, savePath: requestedSavePath, extractText }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
+    const savePath = await resolveSavePath(requestedSavePath);
     const { content, contentType, filename: resolvedFilename } = await imapService.getAttachmentContent(accountId, folder, uid, filename);
 
     const isImage = contentType.startsWith('image/');

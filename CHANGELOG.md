@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- New opt-in `IMAP_ATTACHMENT_DIR` confines caller-supplied local paths. With it set, attachment `path` on `imap_send_email`, `imap_save_draft` and `imap_reply_to_email` must resolve (after following symlinks) inside that directory or the `imap_upload_file` directory, and `imap_download_attachment`'s `savePath` must be inside `IMAP_DOWNLOAD_DIR`. Without it, an assistant that reads untrusted mail could be prompted to attach any readable file (such as `~/.imap-mcp/.key`) or write an attachment anywhere; tool allowlists and read-only mode don't prevent that, since `imap_download_attachment` is in the read-only set. Unset keeps the previous behavior. Tests in `tests/email-tools-attachment-dir-confinement.test.ts`.
+
 ## [2.2.0] - 2026-10-09
 
 No tool was renamed, and no existing input or output shape changed. The new `from` and `allowedFrom` fields are optional. Local use of the setup wizard is unchanged.
